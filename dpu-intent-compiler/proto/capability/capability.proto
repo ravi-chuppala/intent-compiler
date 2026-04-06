@@ -1,0 +1,357 @@
+// Copyright 2026 SmartNIC Orchestration Platform
+// Capability Registry — tracks every DPU in the fleet and its hardware limits.
+// Vendor Backend Interface — the contract that each vendor codegen must implement.
+
+syntax = "proto3";
+package dpu.capability;
+option go_package = "github.com/smartnic-orchestrator/dpu-intent-compiler/proto/capability";
+
+import "google/protobuf/timestamp.proto";
+import "proto/common/types.proto";
+import "proto/ir/ir.proto";
+
+// ===========================================================================
+// DPU Capability Record — one per DPU in the fleet
+// ===========================================================================
+
+message DPUCapability {
+  // Identity
+  string node_name = 1;                   // Kubernetes node name
+  string dpu_serial = 2;                  // hardware serial number
+  string pcie_bdf = 3;                    // PCIe Bus:Device.Function
+  dpu.common.DPUVendor vendor = 4;
+  dpu.common.DPUGeneration generation = 5;
+  string model = 6;                       // e.g. "B3220", "Elba DSC-200", "E2100-CCQDA2"
+  string firmware_version = 7;
+  string software_version = 8;            // DOCA version, SSDK version, etc.
+
+  // Hardware specifications
+  HardwareSpec hardware = 10;
+
+  // Feature support matrix
+  FeatureSupport features = 11;
+
+  // Resource budget
+  dpu.ir.ResourceBudget budget = 12;
+
+  // Current operational state
+  DPUOperationalState operational_state = 13;
+
+  // Last update
+  google.protobuf.Timestamp last_heartbeat = 20;
+  google.protobuf.Timestamp last_capability_scan = 21;
+}
+
+message HardwareSpec {
+  uint32 line_rate_gbps = 1;              // 100, 200, 400
+  uint32 num_ports = 2;                   // physical uplink ports
+  uint32 arm_cores = 3;
+  string arm_architecture = 4;            // "A72", "A78", "N1"
+  uint32 arm_clock_mhz = 5;
+  uint64 ddr_bytes = 6;                   // total DDR on DPU
+  string ddr_type = 7;                    // "DDR4", "DDR5", "LPDDR4x"
+  uint32 pcie_gen = 8;
+  uint32 pcie_lanes = 9;
+  uint32 emmc_gb = 10;                    // on-board storage
+  bool integrated_bmc = 11;
+  bool oob_management_port = 12;
+}
+
+message FeatureSupport {
+  // Networking
+  bool sr_iov = 1;
+  bool scalable_functions = 2;
+  bool vxlan = 3;
+  bool geneve = 4;
+  bool gre = 5;
+  bool nvgre = 6;
+  bool evpn = 7;
+  bool bgp = 8;
+  bool bgp_unnumbered = 9;
+  bool ecmp = 10;
+  bool bfd = 11;
+  bool connection_tracking = 12;
+  bool nat = 13;
+  bool load_balancing = 14;
+  bool arp_suppression = 15;
+  bool anycast_gateway = 16;
+  
+  // Security
+  bool ipsec_inline = 20;
+  bool macsec = 21;
+  bool psp = 22;                          // Google PSP (Intel)
+  bool tls_offload = 23;
+  bool stateful_acl = 24;
+  bool stateless_acl = 25;
+  bool microsegmentation = 26;
+  bool anti_spoofing = 27;
+  
+  // Storage
+  bool nvme_tcp = 30;
+  bool nvme_rdma = 31;
+  bool iscsi = 32;
+  bool storage_compression = 33;
+  bool storage_encryption = 34;
+  bool virtio_emulation = 35;
+  bool snap_storage = 36;                 // NVIDIA SNAP
+  
+  // RDMA
+  bool roce_v2 = 40;
+  bool infiniband = 41;
+  bool gpudirect_rdma = 42;
+  bool custom_transport = 43;             // Intel Falcon, AMD custom
+  
+  // Programmability
+  bool p4_programmable = 50;
+  bool p4runtime = 51;                    // standard P4Runtime gRPC
+  bool dpa_programmable = 52;             // NVIDIA DPA
+  bool ebpf_xdp = 53;
+  
+  // Observability
+  bool ipfix = 60;
+  bool sflow = 61;
+  bool port_mirror = 62;
+  bool gnmi = 63;
+  bool ptp_hardware = 64;
+  
+  // Platform
+  bool secure_boot = 70;
+  bool root_of_trust = 71;
+  bool zero_trust_mode = 72;
+  bool container_runtime = 73;
+  bool kubernetes_integration = 74;
+  bool firmware_live_update = 75;
+
+  // Control plane options
+  ControlPlaneOptions control_plane = 80;
+}
+
+message ControlPlaneOptions {
+  // What control plane stacks are available on this DPU
+  bool frr_available = 1;                // FRR routing suite
+  bool sonic_available = 2;              // SONiC NOS
+  bool ovs_kernel = 3;                   // OVS kernel datapath
+  bool ovs_dpdk = 4;                     // OVS-DPDK datapath
+  bool ovs_doca = 5;                     // NVIDIA OVS-DOCA
+  bool ovn_kubernetes = 6;               // OVN-K8s CNI
+  bool hbn_service = 7;                  // NVIDIA HBN
+  bool nvue_cli = 8;                     // NVIDIA NVUE
+  bool ssdk = 9;                         // AMD SSDK
+  bool infrap4d = 10;                    // Intel infrap4d
+  bool truflow = 11;                     // Broadcom TruFlow
+}
+
+message DPUOperationalState {
+  bool reachable = 1;
+  string os_version = 2;
+  uint64 uptime_seconds = 3;
+  float cpu_utilization_pct = 4;
+  float memory_utilization_pct = 5;
+  uint32 hugepages_total = 6;
+  uint32 hugepages_used = 7;
+  repeated PortStatus ports = 8;
+  repeated ServiceStatus services = 9;
+}
+
+message PortStatus {
+  string name = 1;                        // e.g. "p0", "pf0hpf"
+  bool link_up = 2;
+  uint32 speed_gbps = 3;
+  uint64 rx_bytes = 4;
+  uint64 tx_bytes = 5;
+  uint64 rx_errors = 6;
+  uint64 tx_errors = 7;
+}
+
+message ServiceStatus {
+  string name = 1;                        // e.g. "hbn", "frr", "ovs-doca"
+  string state = 2;                       // "running", "stopped", "error"
+  string container_id = 3;
+}
+
+// ===========================================================================
+// Vendor Backend Interface
+// ===========================================================================
+
+// Each vendor backend must implement this gRPC service.
+// The intent compiler calls these methods after producing an IR graph.
+
+service VendorBackend {
+  // Validate that the IR graph can be realized on this vendor's hardware.
+  // Returns detailed errors for any unsupported IR nodes.
+  rpc Validate(ValidateRequest) returns (ValidateResponse);
+
+  // Compile the IR graph into vendor-specific API call sequence.
+  // Does NOT execute — returns the plan for review/approval.
+  rpc Compile(CompileRequest) returns (CompileResponse);
+
+  // Apply the compiled plan to the target DPU.
+  // Executes the vendor API calls in dependency order.
+  rpc Apply(ApplyRequest) returns (stream ApplyProgress);
+
+  // Read back the current hardware state from the DPU.
+  // Used for reconciliation (desired vs. actual comparison).
+  rpc ReadState(ReadStateRequest) returns (ReadStateResponse);
+
+  // Rollback to a previous known-good state.
+  rpc Rollback(RollbackRequest) returns (RollbackResponse);
+
+  // Diff: compute the minimal changeset between current and desired state.
+  rpc Diff(DiffRequest) returns (DiffResponse);
+}
+
+// --- Validate ---
+message ValidateRequest {
+  dpu.ir.IRGraph graph = 1;
+  DPUCapability capability = 2;
+}
+
+message ValidateResponse {
+  bool valid = 1;
+  repeated ValidationError errors = 2;
+  repeated ValidationWarning warnings = 3;
+}
+
+message ValidationError {
+  string node_id = 1;
+  string code = 2;                        // e.g. "E001_UNSUPPORTED_NODE_TYPE"
+  string message = 3;
+  string suggestion = 4;                  // e.g. "Use software fallback"
+}
+
+message ValidationWarning {
+  string node_id = 1;
+  string code = 2;
+  string message = 3;
+}
+
+// --- Compile ---
+message CompileRequest {
+  dpu.ir.IRGraph graph = 1;
+  DPUCapability capability = 2;
+  CompileOptions options = 3;
+}
+
+message CompileOptions {
+  bool dry_run = 1;                       // produce plan but don't apply
+  bool allow_software_fallback = 2;       // allow non-HW-offloaded nodes
+  bool force_recompile = 3;               // ignore cached compilations
+}
+
+message CompileResponse {
+  string plan_id = 1;
+  repeated VendorAPICall api_calls = 2;   // ordered sequence of vendor API calls
+  ResourceCostSummary estimated_cost = 3;
+  repeated string fallback_nodes = 4;     // node_ids that will use SW fallback
+}
+
+message VendorAPICall {
+  uint32 sequence = 1;                    // execution order
+  string ir_node_id = 2;                  // which IR node this realizes
+  string api_method = 3;                  // e.g. "nv set vrf RED vrf-table auto"
+  string api_payload = 4;                 // serialized API call (JSON/YAML/gRPC)
+  repeated string depends_on = 5;         // api_call sequences that must complete first
+  bool idempotent = 6;                    // safe to retry
+  string rollback_method = 7;             // reverse API call for rollback
+  string rollback_payload = 8;
+}
+
+message ResourceCostSummary {
+  dpu.ir.ResourceCost total_cost = 1;
+  dpu.ir.ResourceBudget remaining_budget = 2;
+  float utilization_pct = 3;
+}
+
+// --- Apply ---
+message ApplyRequest {
+  string plan_id = 1;
+  string target_node = 2;
+  ApplyStrategy strategy = 3;
+}
+
+enum ApplyStrategy {
+  APPLY_STRATEGY_UNSPECIFIED = 0;
+  APPLY_ALL = 1;                          // apply entire plan
+  APPLY_INCREMENTAL = 2;                  // apply only changed nodes
+  APPLY_CANARY = 3;                       // apply to canary subset first
+}
+
+message ApplyProgress {
+  uint32 current_step = 1;
+  uint32 total_steps = 2;
+  string ir_node_id = 3;
+  string api_method = 4;
+  ApplyStepStatus status = 5;
+  string message = 6;
+  google.protobuf.Timestamp timestamp = 7;
+}
+
+enum ApplyStepStatus {
+  STEP_UNSPECIFIED = 0;
+  STEP_PENDING = 1;
+  STEP_IN_PROGRESS = 2;
+  STEP_SUCCESS = 3;
+  STEP_FAILED = 4;
+  STEP_SKIPPED = 5;
+  STEP_ROLLBACK = 6;
+}
+
+// --- ReadState ---
+message ReadStateRequest {
+  string target_node = 1;
+  repeated string ir_node_ids = 2;        // empty = read all
+}
+
+message ReadStateResponse {
+  map<string, HardwareState> states = 1;  // ir_node_id -> current HW state
+}
+
+message HardwareState {
+  string ir_node_id = 1;
+  bool exists = 2;                        // is this programmed in HW?
+  bool offloaded = 3;                     // is this in HW fast path?
+  string raw_state = 4;                   // vendor-specific state dump (JSON)
+  uint64 packet_count = 5;               // packets matched (if counter available)
+  uint64 byte_count = 6;
+}
+
+// --- Rollback ---
+message RollbackRequest {
+  string target_node = 1;
+  string rollback_to_plan_id = 2;        // plan_id of known-good state
+}
+
+message RollbackResponse {
+  bool success = 1;
+  string message = 2;
+  uint32 nodes_rolled_back = 3;
+}
+
+// --- Diff ---
+message DiffRequest {
+  dpu.ir.IRGraph desired = 1;
+  string target_node = 2;
+}
+
+message DiffResponse {
+  repeated DiffEntry diffs = 1;
+  uint32 nodes_to_add = 2;
+  uint32 nodes_to_modify = 3;
+  uint32 nodes_to_delete = 4;
+  uint32 nodes_unchanged = 5;
+}
+
+message DiffEntry {
+  string ir_node_id = 1;
+  DiffAction action = 2;
+  string current_value = 3;              // JSON of current params
+  string desired_value = 4;             // JSON of desired params
+}
+
+enum DiffAction {
+  DIFF_UNSPECIFIED = 0;
+  ADD = 1;
+  MODIFY = 2;
+  DELETE = 3;
+  UNCHANGED = 4;
+}

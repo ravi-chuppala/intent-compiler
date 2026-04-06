@@ -1,12 +1,17 @@
-# Binary
+# Binaries
 /dpuctl
+dpu-intent-compiler/bin/
+*.exe
+*.out
 
 # Generated
 *.pptx
 
-# IDE
-.vscode/
+# IDE / editor
 .idea/
+.vscode/
+*.swp
+*.swo
 
 # OS
 .DS_Store

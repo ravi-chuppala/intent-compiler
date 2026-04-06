@@ -1,0 +1,58 @@
+apiVersion: dpu.orchestrator.io/v1alpha1
+kind: VPCIntent
+metadata:
+  name: tenant-alpha-vpc
+  namespace: production
+  labels:
+    tenant: alpha
+    environment: production
+spec:
+  tenantId: "tenant-alpha"
+  vpcName: "alpha-vpc"
+  vni: 10001
+  vrfName: "vrf-alpha"
+  subnets:
+    - name: web-tier
+      cidr: "10.100.1.0/24"
+      gateway: "10.100.1.1"
+      vlanId: 100
+      l2vni: 100001
+      arpSuppression: true
+    - name: app-tier
+      cidr: "10.100.2.0/24"
+      gateway: "10.100.2.1"
+      vlanId: 200
+      l2vni: 100002
+      arpSuppression: true
+    - name: db-tier
+      cidr: "10.100.3.0/24"
+      gateway: "10.100.3.1"
+      vlanId: 300
+      l2vni: 100003
+      arpSuppression: false
+  peerings:
+    - remoteVPC: tenant-beta-vpc
+      direction: bidirectional
+  evpn:
+    routeTargets:
+      - "65000:10001"
+    routeDistinguisher: "auto"
+    advertiseAllVni: true
+    advertiseDefaultGw: true
+  bgpUnderlay:
+    localAs: 0
+    peerGroup: "fabric"
+    unnumbered: true
+    bfd: true
+    ecmp: true
+    aspathIgnore: true
+    maxPaths: 64
+  placement:
+    nodes:
+      - worker-01
+      - worker-02
+      - worker-03
+  overlayMtu: 1400
+  underlayMtu: 9216
+  anycastGateway:
+    virtualMac: "44:39:39:ff:00:01"

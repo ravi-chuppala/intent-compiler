@@ -1,0 +1,664 @@
+// Copyright 2026 SmartNIC Orchestration Platform
+// DPU Intermediate Representation (DPU-IR)
+//
+// The IR is a vendor-neutral directed acyclic graph (DAG) of networking
+// primitives. Each node represents one atomic operation to be realized on
+// DPU hardware. The IR sits between the intent frontend and vendor backends,
+// analogous to LLVM IR between language frontends and machine code backends.
+//
+// Design principles:
+//   1. Nodes are fine-grained primitives, not high-level intents.
+//   2. Dependencies encode packet-processing order and provisioning order.
+//   3. ResourceCost on each node enables budget validation before codegen.
+//   4. VendorHints allow optional backend-specific tuning without breaking
+//      vendor-neutrality.
+
+syntax = "proto3";
+package dpu.ir;
+option go_package = "github.com/smartnic-orchestrator/dpu-intent-compiler/proto/ir";
+
+import "google/protobuf/timestamp.proto";
+import "proto/common/types.proto";
+
+// ===========================================================================
+// Top-level IR graph — one per DPU per intent compilation
+// ===========================================================================
+
+message IRGraph {
+  // Metadata
+  string graph_id = 1;                     // UUID, unique per compilation
+  string intent_id = 2;                    // source intent that produced this graph
+  string intent_type = 3;                  // "VPCIntent", "SecurityPolicyIntent", etc.
+  uint64 generation = 4;                   // monotonic version for three-way merge
+
+  // Target DPU
+  string target_node = 5;                  // Kubernetes node name hosting DPU
+  string target_dpu_id = 6;               // DPU serial or PCIe BDF
+  dpu.common.DPUVendor target_vendor = 7;
+  dpu.common.DPUGeneration target_gen = 8;
+
+  // The DAG
+  repeated IRNode nodes = 10;
+
+  // Resource budget for this DPU (populated from capability registry)
+  ResourceBudget budget = 11;
+
+  // Compilation metadata
+  google.protobuf.Timestamp compiled_at = 20;
+  string compiler_version = 21;
+  repeated CompilationWarning warnings = 22;
+}
+
+message CompilationWarning {
+  string node_id = 1;
+  WarningLevel level = 2;
+  string code = 3;                         // e.g. "W001_RESOURCE_NEAR_LIMIT"
+  string message = 4;
+}
+
+enum WarningLevel {
+  WARNING_LEVEL_UNSPECIFIED = 0;
+  INFO = 1;
+  WARNING = 2;
+  ERROR = 3;
+}
+
+// ===========================================================================
+// IR Node — the fundamental unit
+// ===========================================================================
+
+message IRNode {
+  string node_id = 1;                      // globally unique within the graph
+  IRNodeType type = 2;
+  
+  // Exactly one of these is populated based on `type`
+  oneof params {
+    ForwardingParams forwarding = 10;
+    BridgingParams bridging = 11;
+    TunnelParams tunnel = 12;
+    VRFParams vrf = 13;
+    ACLParams acl = 14;
+    ConnTrackParams conntrack = 15;
+    NATParams nat = 16;
+    CryptoParams crypto = 17;
+    StorageParams storage = 18;
+    QoSParams qos = 19;
+    TelemetryParams telemetry = 20;
+    PortParams port = 21;
+    EVPNParams evpn = 22;
+    BGPPeerParams bgp_peer = 23;
+    ECMPGroupParams ecmp_group = 24;
+  }
+
+  // Dependency edges: this node cannot be programmed until all
+  // dependencies are successfully applied.
+  repeated string dependencies = 30;
+
+  // Estimated hardware resource consumption of this single node.
+  ResourceCost resource_cost = 31;
+
+  // Optional vendor-specific hints (e.g. NVIDIA eSwitch group preference,
+  // AMD P4 stage assignment, Intel PNA table name).
+  // Backends MAY use these; they MUST NOT require them.
+  map<string, string> vendor_hints = 32;
+
+  // Fallback configuration if hardware offload is unavailable.
+  FallbackConfig fallback = 33;
+
+  // Operational state (populated post-apply by reconciler)
+  dpu.common.OperationalState state = 40;
+  string state_message = 41;
+  google.protobuf.Timestamp last_applied = 42;
+}
+
+enum IRNodeType {
+  IR_NODE_TYPE_UNSPECIFIED = 0;
+  FORWARDING = 1;      // L3 route / LPM entry
+  BRIDGING = 2;        // L2 FDB / MAC entry
+  TUNNEL = 3;          // VXLAN / Geneve / GRE tunnel endpoint
+  VRF = 4;             // VRF / routing instance / tenant isolation
+  ACL = 5;             // Access control list rule (stateless)
+  CONN_TRACK = 6;      // Connection tracking entry / table
+  NAT = 7;             // SNAT / DNAT / PAT rule
+  CRYPTO = 8;          // IPsec SA / MACsec / PSP
+  STORAGE = 9;         // NVMe-oF target / initiator binding
+  QOS = 10;            // Rate limiting / DSCP marking / scheduling
+  TELEMETRY = 11;      // IPFIX exporter / counter / mirror
+  PORT = 12;           // VF / SF / PF binding and configuration
+  EVPN = 13;           // EVPN instance (RT/RD/VNI binding)
+  BGP_PEER = 14;       // BGP peering session configuration
+  ECMP_GROUP = 15;     // ECMP next-hop group
+}
+
+// ===========================================================================
+// Fallback configuration
+// ===========================================================================
+
+message FallbackConfig {
+  FallbackMode mode = 1;
+  string reason = 2;                       // why HW offload is unavailable
+}
+
+enum FallbackMode {
+  FALLBACK_UNSPECIFIED = 0;
+  HARDWARE_ONLY = 1;       // fail if HW unavailable
+  SOFTWARE_FALLBACK = 2;   // use kernel/OVS datapath
+  SKIP = 3;                // omit this node entirely
+}
+
+// ===========================================================================
+// Resource accounting
+// ===========================================================================
+
+message ResourceCost {
+  uint32 flow_table_entries = 1;    // eSwitch / MPU / ICE flow entries consumed
+  uint32 tcam_entries = 2;          // TCAM entries (for wildcard/prefix matches)
+  uint32 ct_entries = 3;            // connection tracking table entries
+  uint32 nat_entries = 4;           // NAT translation entries
+  uint32 vni_count = 5;             // L2/L3 VNIs consumed
+  uint32 vrf_count = 6;             // VRF instances consumed
+  uint32 vf_count = 7;              // SR-IOV virtual functions consumed
+  uint32 sf_count = 8;              // scalable (sub) functions consumed
+  uint32 ecmp_groups = 9;           // ECMP next-hop groups consumed
+  uint32 ecmp_nexthops = 10;        // individual ECMP next-hops
+  uint64 memory_bytes = 11;         // DPU DDR memory consumed
+  uint32 hugepages = 12;            // hugepages consumed
+  uint32 crypto_sa_count = 13;      // IPsec/MACsec security associations
+  uint32 acl_rules = 14;            // ACL rule entries
+}
+
+message ResourceBudget {
+  // Maximum hardware capacity for this DPU
+  uint32 max_flow_entries = 1;
+  uint32 max_tcam_entries = 2;
+  uint32 max_ct_entries = 3;
+  uint32 max_nat_entries = 4;
+  uint32 max_vnis = 5;
+  uint32 max_vrfs = 6;
+  uint32 max_vfs = 7;
+  uint32 max_sfs = 8;
+  uint32 max_ecmp_groups = 9;
+  uint32 max_ecmp_nexthops_per_group = 10;
+  uint64 max_memory_bytes = 11;
+  uint32 max_hugepages = 12;
+  uint32 max_crypto_sa = 13;
+  uint32 max_acl_rules = 14;
+  uint32 max_evpn_type2 = 15;
+  uint32 max_evpn_type5 = 16;
+  uint32 max_underlay_routes = 17;
+  uint32 max_local_mac_entries = 18;
+  uint32 max_local_bgp_routes = 19;
+
+  // Currently consumed (snapshot from capability agent)
+  ResourceCost current_utilization = 20;
+}
+
+// ===========================================================================
+// Node-type-specific parameter messages
+// ===========================================================================
+
+// --- L3 Forwarding (route / LPM entry) ---
+message ForwardingParams {
+  dpu.common.IPPrefix prefix = 1;          // destination prefix
+  repeated NextHop next_hops = 2;          // one or more next-hops (ECMP)
+  string vrf_ref = 3;                      // VRF node_id this route belongs to
+  RouteOrigin origin = 4;
+  uint32 admin_distance = 5;
+  uint32 metric = 6;
+}
+
+message NextHop {
+  string address = 1;                      // next-hop IP
+  string interface = 2;                    // egress interface (e.g. "p0_sf")
+  uint32 weight = 3;                       // ECMP weight (0 = equal)
+  string ecmp_group_ref = 4;              // reference to ECMPGroupNode
+}
+
+enum RouteOrigin {
+  ROUTE_ORIGIN_UNSPECIFIED = 0;
+  CONNECTED = 1;
+  STATIC = 2;
+  BGP = 3;
+  EVPN_TYPE5 = 4;
+  EVPN_TYPE2 = 5;
+}
+
+// --- L2 Bridging (FDB / MAC entry) ---
+message BridgingParams {
+  dpu.common.MACAddress mac = 1;
+  uint32 vlan_id = 2;
+  string bridge_domain = 3;                // bridge domain name
+  string egress_port = 4;                  // port_node_id or interface name
+  BridgingEntryType entry_type = 5;
+  bool arp_suppress = 6;                   // enable ARP suppression on this SVI
+  string anycast_gateway_ip = 7;           // distributed gateway IP
+  string anycast_gateway_mac = 8;          // virtual MAC for anycast GW
+}
+
+enum BridgingEntryType {
+  BRIDGING_ENTRY_UNSPECIFIED = 0;
+  DYNAMIC = 1;
+  STATIC = 2;
+  EVPN_LEARNED = 3;
+}
+
+// --- Tunnel endpoint (VXLAN / Geneve / GRE) ---
+message TunnelParams {
+  TunnelType tunnel_type = 1;
+  uint32 vni = 2;                          // VXLAN VNI or Geneve VNI
+  string local_vtep_ip = 3;               // local VTEP loopback address
+  repeated string remote_vtep_ips = 4;    // known remote VTEPs (from EVPN)
+  string source_interface = 5;             // source interface for tunnel
+  uint32 udp_dst_port = 6;                // default 4789 for VXLAN
+  uint32 mtu_overhead = 7;                // tunnel header overhead in bytes (50 for VXLAN)
+  VNIType vni_type = 8;                   // L2 VNI or L3 VNI
+  string vrf_ref = 9;                     // for L3 VNI: VRF this tunnel serves
+  string bridge_ref = 10;                 // for L2 VNI: bridge domain binding
+}
+
+enum TunnelType {
+  TUNNEL_TYPE_UNSPECIFIED = 0;
+  VXLAN = 1;
+  GENEVE = 2;
+  GRE = 3;
+  NVGRE = 4;
+  MPLS = 5;
+}
+
+enum VNIType {
+  VNI_TYPE_UNSPECIFIED = 0;
+  L2_VNI = 1;                              // maps to VLAN, used for L2 bridging
+  L3_VNI = 2;                              // maps to VRF, used for symmetric IRB
+}
+
+// --- VRF (tenant routing instance) ---
+message VRFParams {
+  string vrf_name = 1;
+  uint32 table_id = 2;                     // kernel routing table ID (0 = auto)
+  uint32 l3_vni = 3;                       // L3 VNI for symmetric IRB
+  repeated string route_targets_import = 4;
+  repeated string route_targets_export = 5;
+  string route_distinguisher = 6;          // "auto" or explicit RD
+  repeated string interfaces = 7;          // interfaces bound to this VRF
+}
+
+// --- ACL (stateless match-action rule) ---
+message ACLParams {
+  string acl_name = 1;
+  uint32 priority = 2;                     // lower number = higher priority
+  ACLDirection direction = 3;
+  ACLMatch match = 4;
+  ACLAction action = 5;
+  string bound_interface = 6;              // interface or port_node_id to bind to
+  bool hw_offload_required = 7;            // true = fail if cannot offload
+}
+
+enum ACLDirection {
+  ACL_DIRECTION_UNSPECIFIED = 0;
+  INGRESS = 1;
+  EGRESS = 2;
+  BOTH = 3;
+}
+
+message ACLMatch {
+  dpu.common.IPPrefix src_prefix = 1;
+  dpu.common.IPPrefix dst_prefix = 2;
+  IPProtocol protocol = 3;
+  dpu.common.PortRange src_port = 4;
+  dpu.common.PortRange dst_port = 5;
+  dpu.common.MACAddress src_mac = 6;
+  dpu.common.MACAddress dst_mac = 7;
+  uint32 vlan_id = 8;
+  uint32 dscp = 9;
+  uint32 tcp_flags = 10;                   // bitmask
+  string in_interface = 11;
+}
+
+enum IPProtocol {
+  IP_PROTOCOL_ANY = 0;
+  TCP = 6;
+  UDP = 17;
+  ICMP = 1;
+  ICMPV6 = 58;
+  GRE_PROTO = 47;
+  ESP = 50;
+  AH = 51;
+  SCTP = 132;
+}
+
+message ACLAction {
+  ACLActionType type = 1;
+  string redirect_port = 2;               // for REDIRECT action
+  uint32 set_dscp = 3;                    // for MARK action
+  string mirror_target = 4;               // for MIRROR action
+  bool log = 5;                            // log matched packets
+  uint64 rate_limit_bps = 6;              // for RATE_LIMIT action
+}
+
+enum ACLActionType {
+  ACL_ACTION_UNSPECIFIED = 0;
+  PERMIT = 1;
+  DENY = 2;
+  REDIRECT = 3;
+  MIRROR = 4;
+  MARK = 5;
+  RATE_LIMIT = 6;
+}
+
+// --- Connection tracking ---
+message ConnTrackParams {
+  string zone_id = 1;                      // CT zone identifier
+  CTMode mode = 2;
+  uint32 timeout_established_sec = 3;      // default 300
+  uint32 timeout_new_sec = 4;              // default 30
+  uint64 max_entries = 5;                  // max simultaneous tracked connections
+  string bound_vrf = 6;                    // VRF node_id for this CT zone
+  bool track_tcp_state = 7;               // full TCP state machine tracking
+}
+
+enum CTMode {
+  CT_MODE_UNSPECIFIED = 0;
+  CT_STATEFUL = 1;                         // full 5-tuple tracking
+  CT_ZONE_BASED = 2;                       // zone-based tracking (AMD Pensando)
+}
+
+// --- NAT ---
+message NATParams {
+  NATType nat_type = 1;
+  dpu.common.IPPrefix original_prefix = 2;
+  string translated_address = 3;           // single IP for SNAT
+  dpu.common.PortRange translated_port_range = 4;
+  string vrf_ref = 5;
+  string conntrack_ref = 6;               // CT node that tracks this NAT flow
+  bool pat_enabled = 7;                    // port address translation
+}
+
+enum NATType {
+  NAT_TYPE_UNSPECIFIED = 0;
+  SNAT = 1;                                // source NAT
+  DNAT = 2;                                // destination NAT
+  STATIC_NAT = 3;                          // 1:1 static NAT
+  PAT = 4;                                 // port address translation (many:1)
+}
+
+// --- Crypto (IPsec / MACsec / PSP) ---
+message CryptoParams {
+  CryptoType crypto_type = 1;
+  CryptoMode mode = 2;
+  CipherSuite cipher = 3;
+  
+  // IPsec-specific
+  uint32 spi = 10;
+  string local_ip = 11;
+  string remote_ip = 12;
+  bytes encryption_key = 13;               // will be replaced by key reference in production
+  bytes auth_key = 14;
+  IPSecDirection direction = 15;
+  uint32 anti_replay_window = 16;
+
+  // MACsec-specific  
+  string sci = 20;                         // Secure Channel Identifier
+  uint32 association_number = 21;
+
+  // PSP-specific (Intel)
+  uint32 psp_version = 30;
+  bytes master_key = 31;
+}
+
+enum CryptoType {
+  CRYPTO_TYPE_UNSPECIFIED = 0;
+  IPSEC = 1;
+  MACSEC = 2;
+  PSP = 3;                                 // Google PSP (Intel IPU)
+  TLS_OFFLOAD = 4;
+}
+
+enum CryptoMode {
+  CRYPTO_MODE_UNSPECIFIED = 0;
+  TRANSPORT = 1;
+  TUNNEL = 2;
+}
+
+enum CipherSuite {
+  CIPHER_UNSPECIFIED = 0;
+  AES_GCM_128 = 1;
+  AES_GCM_256 = 2;
+  AES_CBC_128_HMAC_SHA256 = 3;
+  AES_CBC_256_HMAC_SHA512 = 4;
+  AES_XTS_256 = 5;                         // for storage encryption
+  CHACHA20_POLY1305 = 6;
+}
+
+enum IPSecDirection {
+  IPSEC_DIRECTION_UNSPECIFIED = 0;
+  INBOUND = 1;
+  OUTBOUND = 2;
+  BIDIRECTIONAL = 3;
+}
+
+// --- Storage (NVMe-oF) ---
+message StorageParams {
+  StorageProtocol protocol = 1;
+  StorageRole role = 2;
+  
+  // Target configuration
+  string target_address = 3;
+  uint32 target_port = 4;                  // 4420 for NVMe-TCP
+  string target_nqn = 5;                   // NVMe Qualified Name
+  uint32 namespace_id = 6;
+  
+  // Transport
+  string transport_type = 7;               // "tcp", "rdma"
+  uint32 queue_depth = 8;
+  uint32 io_queues = 9;
+  
+  // Encryption at rest
+  bool encryption_enabled = 10;
+  CipherSuite cipher = 11;
+  
+  // Compression
+  bool compression_enabled = 12;
+  string compression_algo = 13;            // "lz4", "zstd", "deflate"
+}
+
+enum StorageProtocol {
+  STORAGE_PROTOCOL_UNSPECIFIED = 0;
+  NVME_TCP = 1;
+  NVME_RDMA = 2;
+  ISCSI = 3;
+}
+
+enum StorageRole {
+  STORAGE_ROLE_UNSPECIFIED = 0;
+  INITIATOR = 1;
+  TARGET = 2;
+}
+
+// --- QoS (rate limiting, DSCP marking, scheduling) ---
+message QoSParams {
+  string policy_name = 1;
+  string bound_interface = 2;             // interface or port_node_id
+  QoSDirection direction = 3;
+  
+  // Rate limiting
+  uint64 rate_limit_bps = 4;              // bits per second (0 = no limit)
+  uint64 burst_size_bytes = 5;
+  
+  // DSCP marking
+  uint32 dscp_value = 6;
+  
+  // Priority queuing
+  uint32 traffic_class = 7;               // 0-7
+  SchedulingAlgo scheduling = 8;
+  uint32 weight = 9;                       // for WRR scheduling
+}
+
+enum QoSDirection {
+  QOS_DIRECTION_UNSPECIFIED = 0;
+  QOS_INGRESS = 1;
+  QOS_EGRESS = 2;
+}
+
+enum SchedulingAlgo {
+  SCHEDULING_UNSPECIFIED = 0;
+  STRICT_PRIORITY = 1;
+  WRR = 2;                                 // Weighted Round Robin
+  DWRR = 3;                                // Deficit Weighted Round Robin
+}
+
+// --- Telemetry (IPFIX, counters, mirroring) ---
+message TelemetryParams {
+  TelemetryType telemetry_type = 1;
+  
+  // IPFIX exporter
+  string collector_address = 2;
+  uint32 collector_port = 3;               // default 4739
+  uint32 sampling_rate = 4;                // 1-in-N sampling
+  repeated string observed_fields = 5;     // flow fields to export
+  
+  // Port mirroring
+  string mirror_source = 6;               // source interface
+  string mirror_destination = 7;           // destination interface or GRE tunnel
+  MirrorDirection mirror_direction = 8;
+  
+  // Counter
+  string counter_name = 9;
+  CounterType counter_type = 10;
+}
+
+enum TelemetryType {
+  TELEMETRY_TYPE_UNSPECIFIED = 0;
+  IPFIX_EXPORTER = 1;
+  PORT_MIRROR = 2;
+  FLOW_COUNTER = 3;
+  PACKET_SAMPLE = 4;
+}
+
+enum MirrorDirection {
+  MIRROR_DIRECTION_UNSPECIFIED = 0;
+  MIRROR_INGRESS = 1;
+  MIRROR_EGRESS = 2;
+  MIRROR_BOTH = 3;
+}
+
+enum CounterType {
+  COUNTER_TYPE_UNSPECIFIED = 0;
+  PACKETS = 1;
+  BYTES = 2;
+  PACKETS_AND_BYTES = 3;
+}
+
+// --- Port (VF / SF / PF binding) ---
+message PortParams {
+  PortType port_type = 1;
+  string pci_address = 2;                 // e.g. "0000:03:00.2"
+  uint32 vf_index = 3;                    // for SR-IOV VFs
+  uint32 sf_index = 4;                    // for scalable functions
+  string mac_address = 5;                 // assigned MAC
+  uint32 vlan_id = 6;                     // port VLAN (pvid)
+  bool trust_mode = 7;                    // VF trust mode
+  bool spoofcheck = 8;                    // anti-spoofing
+  uint32 mtu = 9;                         // interface MTU
+  string vrf_ref = 10;                    // VRF node_id to bind to
+  string bridge_ref = 11;                 // bridge domain to bind to
+  PortState admin_state = 12;
+  
+  // NVIDIA-specific: SFC bridge assignment
+  string sfc_bridge = 13;                 // "br-hbn" or "br-sfc"
+  
+  // Intel-specific: IDPF function
+  string idpf_function = 14;
+}
+
+enum PortType {
+  PORT_TYPE_UNSPECIFIED = 0;
+  PHYSICAL_UPLINK = 1;                    // p0, p1
+  HOST_PF = 2;                            // PF exposed to host
+  HOST_VF = 3;                            // SR-IOV VF exposed to host
+  DPU_SF = 4;                             // scalable function on DPU Arm
+  REPRESENTOR = 5;                        // representor netdev on Arm
+}
+
+enum PortState {
+  PORT_STATE_UNSPECIFIED = 0;
+  UP = 1;
+  DOWN = 2;
+}
+
+// --- EVPN instance ---
+message EVPNParams {
+  uint32 vni = 1;
+  VNIType vni_type = 2;
+  string vrf_ref = 3;                     // VRF node_id (for L3 VNI)
+  string bridge_ref = 4;                  // bridge node_id (for L2 VNI)
+  repeated string route_targets_import = 5;
+  repeated string route_targets_export = 6;
+  string route_distinguisher = 7;
+  bool advertise_default_gw = 8;
+  bool advertise_svi_ip = 9;
+  EVPNRouteType advertised_types = 10;
+}
+
+enum EVPNRouteType {
+  EVPN_ROUTE_UNSPECIFIED = 0;
+  TYPE_2_MAC_IP = 1;
+  TYPE_3_IMET = 2;
+  TYPE_5_IP_PREFIX = 3;
+  TYPE_2_AND_3 = 4;
+  TYPE_2_3_AND_5 = 5;
+}
+
+// --- BGP peer session ---
+message BGPPeerParams {
+  string peer_address = 1;                // IP or "interface:p0_sf" for unnumbered
+  uint32 remote_as = 2;                   // 0 = external (auto-detect)
+  string peer_group = 3;                  // peer-group name
+  bool unnumbered = 4;                    // BGP unnumbered (RFC 5549)
+  
+  // Address families
+  bool afi_ipv4_unicast = 5;
+  bool afi_ipv6_unicast = 6;
+  bool afi_l2vpn_evpn = 7;
+  
+  // Timers
+  uint32 keepalive_sec = 10;              // default 3
+  uint32 hold_sec = 11;                   // default 9
+  uint32 connect_retry_sec = 12;          // default 10
+  
+  // BFD
+  bool bfd_enabled = 15;
+  uint32 bfd_min_rx_ms = 16;
+  uint32 bfd_min_tx_ms = 17;
+  uint32 bfd_multiplier = 18;
+  
+  // Capabilities
+  bool extended_nexthop = 20;
+  bool graceful_restart = 21;
+  uint32 max_paths = 22;                  // ECMP max paths
+  bool aspath_ignore = 23;                // multipath aspath-ignore
+}
+
+// --- ECMP group ---
+message ECMPGroupParams {
+  string group_name = 1;
+  repeated ECMPMember members = 2;
+  ECMPHashFields hash_fields = 3;
+  bool resilient_hashing = 4;
+}
+
+message ECMPMember {
+  string nexthop_address = 1;
+  string egress_interface = 2;
+  uint32 weight = 3;
+  bool active = 4;
+}
+
+message ECMPHashFields {
+  bool src_ip = 1;
+  bool dst_ip = 2;
+  bool src_port = 3;
+  bool dst_port = 4;
+  bool protocol = 5;
+  bool inner_src_ip = 6;                  // for VXLAN inner header
+  bool inner_dst_ip = 7;
+}

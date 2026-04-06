@@ -1,0 +1,436 @@
+// Copyright 2026 SmartNIC Orchestration Platform
+// Declarative Intent schemas — the "source language" of the intent compiler.
+//
+// Each intent type corresponds to a Kubernetes CRD. Operators write these
+// to express WHAT they want; the compiler determines HOW to realize it
+// on each vendor's DPU.
+
+syntax = "proto3";
+package dpu.intent;
+option go_package = "github.com/smartnic-orchestrator/dpu-intent-compiler/proto/intent";
+
+import "google/protobuf/timestamp.proto";
+import "proto/common/types.proto";
+
+// ===========================================================================
+// VPC Intent — the most complex and highest-impact intent type
+// ===========================================================================
+
+message VPCIntent {
+  IntentMetadata metadata = 1;
+  VPCSpec spec = 2;
+  IntentStatus status = 3;
+}
+
+message VPCSpec {
+  // Tenant identification
+  string tenant_id = 1;
+  string vpc_name = 2;
+
+  // Overlay configuration
+  uint32 vni = 3;                          // L3 VNI for this VPC
+  string vrf_name = 4;                     // VRF name (auto-generated if empty)
+
+  // Subnets within this VPC
+  repeated SubnetSpec subnets = 5;
+
+  // VPC peering relationships
+  repeated PeeringSpec peerings = 6;
+
+  // EVPN control plane
+  EVPNSpec evpn = 7;
+
+  // BGP underlay (DPU-to-leaf peering)
+  BGPUnderlaySpec bgp_underlay = 8;
+
+  // Placement — which DPU nodes this VPC spans
+  dpu.common.NodeSelector placement = 9;
+
+  // MTU configuration
+  uint32 overlay_mtu = 10;                // default 1400 (inner payload)
+  uint32 underlay_mtu = 11;               // default 9216 (physical links)
+
+  // Optional: anycast gateway configuration
+  AnycastGatewaySpec anycast_gateway = 12;
+}
+
+message SubnetSpec {
+  string name = 1;
+  dpu.common.IPPrefix cidr = 2;           // e.g. "10.100.1.0/24"
+  string gateway = 3;                      // e.g. "10.100.1.1"
+  uint32 vlan_id = 4;                     // VLAN tag for this subnet
+  uint32 l2_vni = 5;                      // L2 VNI (0 = auto-assign from pool)
+  bool arp_suppression = 6;               // enable ARP suppression
+  repeated DHCPRelaySpec dhcp_relays = 7;
+}
+
+message PeeringSpec {
+  string remote_vpc = 1;                   // name of the remote VPCIntent
+  PeeringDirection direction = 2;
+  // Optional: route filtering
+  repeated string import_prefixes = 3;     // prefixes to accept from remote VPC
+  repeated string export_prefixes = 4;     // prefixes to advertise to remote VPC
+}
+
+enum PeeringDirection {
+  PEERING_UNSPECIFIED = 0;
+  BIDIRECTIONAL = 1;
+  IMPORT_ONLY = 2;
+  EXPORT_ONLY = 3;
+}
+
+message EVPNSpec {
+  repeated string route_targets = 1;       // RT import/export
+  string route_distinguisher = 2;          // "auto" or explicit
+  bool advertise_all_vni = 3;             // advertise all VNIs
+  bool advertise_default_gw = 4;
+  bool advertise_svi_ip = 5;
+}
+
+message BGPUnderlaySpec {
+  uint32 local_as = 1;                    // 0 = auto-assign from pool
+  string peer_group_name = 2;             // default "fabric"
+  bool unnumbered = 3;                    // BGP unnumbered (recommended)
+  bool bfd = 4;                           // enable BFD
+  bool ecmp_multipath = 5;               // enable ECMP
+  bool aspath_ignore = 6;                // multipath aspath-ignore
+  uint32 max_paths = 7;                  // ECMP max paths (default 64)
+}
+
+message AnycastGatewaySpec {
+  string virtual_mac = 1;                 // e.g. "44:39:39:ff:00:01"
+  // Per-subnet gateway IPs are defined in SubnetSpec.gateway
+}
+
+message DHCPRelaySpec {
+  string server_address = 1;
+  string source_interface = 2;
+}
+
+// ===========================================================================
+// Security Policy Intent
+// ===========================================================================
+
+message SecurityPolicyIntent {
+  IntentMetadata metadata = 1;
+  SecurityPolicySpec spec = 2;
+  IntentStatus status = 3;
+}
+
+message SecurityPolicySpec {
+  string target_vpc = 1;                   // VPCIntent name this policy applies to
+  
+  // Firewall rules (ordered by priority)
+  repeated FirewallRule rules = 2;
+  
+  // Encryption policy
+  EncryptionPolicy encryption = 3;
+  
+  // Microsegmentation
+  MicrosegmentationPolicy microsegmentation = 4;
+  
+  // Anti-spoofing
+  AntiSpoofingPolicy anti_spoofing = 5;
+
+  // Connection tracking configuration
+  ConnTrackPolicy conntrack = 6;
+  
+  // Default action for unmatched traffic
+  DefaultAction default_action = 7;
+}
+
+message FirewallRule {
+  string name = 1;
+  uint32 priority = 2;                    // lower = higher priority
+  FirewallDirection direction = 3;
+  FirewallMatch match = 4;
+  FirewallAction action = 5;
+  bool stateful = 6;                      // requires connection tracking
+  bool log = 7;
+}
+
+enum FirewallDirection {
+  FW_DIRECTION_UNSPECIFIED = 0;
+  FW_INGRESS = 1;
+  FW_EGRESS = 2;
+}
+
+message FirewallMatch {
+  dpu.common.IPPrefix src_cidr = 1;
+  dpu.common.IPPrefix dst_cidr = 2;
+  string protocol = 3;                    // "tcp", "udp", "icmp", "any"
+  dpu.common.PortRange src_port = 4;
+  dpu.common.PortRange dst_port = 5;
+}
+
+message FirewallAction {
+  FirewallActionType type = 1;
+  string redirect_target = 2;            // for service chaining
+  uint64 rate_limit_bps = 3;             // for rate limiting
+}
+
+enum FirewallActionType {
+  FW_ACTION_UNSPECIFIED = 0;
+  ALLOW = 1;
+  DENY = 2;
+  DROP_AND_LOG = 3;
+  REDIRECT_TO_SERVICE = 4;
+  RATE_LIMIT = 5;
+}
+
+message EncryptionPolicy {
+  bool ipsec_enabled = 1;
+  string ipsec_mode = 2;                  // "transport" or "tunnel"
+  string cipher = 3;                      // "aes-gcm-256", "aes-gcm-128"
+  bool macsec_enabled = 4;
+  string macsec_cipher = 5;
+  bool psp_enabled = 6;                   // Intel PSP
+}
+
+message MicrosegmentationPolicy {
+  bool enabled = 1;
+  // Per-workload security groups
+  repeated SecurityGroup groups = 2;
+}
+
+message SecurityGroup {
+  string name = 1;
+  map<string, string> workload_selector = 2;  // label selector
+  repeated FirewallRule rules = 3;
+}
+
+message AntiSpoofingPolicy {
+  bool enabled = 1;
+  string enforcement = 2;                 // "ebpf", "acl", "ovs"
+  // When enabled, DPU validates source IP/MAC against known bindings
+}
+
+message ConnTrackPolicy {
+  bool enabled = 1;
+  uint32 timeout_established_sec = 2;     // default 300
+  uint32 timeout_new_sec = 3;             // default 30
+  uint64 max_connections = 4;             // 0 = vendor default
+}
+
+enum DefaultAction {
+  DEFAULT_ACTION_UNSPECIFIED = 0;
+  DEFAULT_ALLOW = 1;
+  DEFAULT_DENY = 2;
+}
+
+// ===========================================================================
+// Storage Offload Intent
+// ===========================================================================
+
+message StorageIntent {
+  IntentMetadata metadata = 1;
+  StorageSpec spec = 2;
+  IntentStatus status = 3;
+}
+
+message StorageSpec {
+  string target_vpc = 1;                   // VPCIntent name
+  
+  repeated StorageTarget targets = 2;
+  
+  // Global storage encryption
+  StorageEncryption encryption = 3;
+  
+  // Compression
+  StorageCompression compression = 4;
+  
+  // Placement
+  dpu.common.NodeSelector placement = 5;
+}
+
+message StorageTarget {
+  string name = 1;
+  string protocol = 2;                    // "nvme-tcp", "nvme-rdma", "iscsi"
+  string target_address = 3;
+  uint32 target_port = 4;
+  string target_nqn = 5;                  // NVMe Qualified Name
+  uint32 namespace_id = 6;
+  uint32 queue_depth = 7;                 // default 128
+  uint32 io_queues = 8;                   // default 4
+  // RDMA-specific
+  bool rdma_enabled = 9;
+  string rdma_device = 10;                // "mlx5_0", etc.
+}
+
+message StorageEncryption {
+  bool at_rest = 1;
+  string cipher = 2;                      // "aes-xts-256"
+  bool in_transit = 3;                    // encrypt NVMe-TCP with TLS
+}
+
+message StorageCompression {
+  bool enabled = 1;
+  string algorithm = 2;                   // "lz4", "zstd", "deflate"
+  uint32 level = 3;                       // compression level (1-9)
+}
+
+// ===========================================================================
+// QoS Intent
+// ===========================================================================
+
+message QoSIntent {
+  IntentMetadata metadata = 1;
+  QoSSpec spec = 2;
+  IntentStatus status = 3;
+}
+
+message QoSSpec {
+  string target_vpc = 1;
+  
+  repeated QoSPolicy policies = 2;
+  
+  // DSCP-to-queue mapping
+  repeated DSCPMapping dscp_mappings = 3;
+  
+  // RoCE/RDMA QoS
+  RoCEQoS roce_qos = 4;
+}
+
+message QoSPolicy {
+  string name = 1;
+  string target_subnet = 2;               // subnet name within VPC
+  QoSPolicyDirection direction = 3;
+  uint64 bandwidth_bps = 4;              // guaranteed bandwidth
+  uint64 burst_bytes = 5;
+  uint32 priority = 6;                   // 0-7 traffic class
+}
+
+enum QoSPolicyDirection {
+  QOS_POLICY_UNSPECIFIED = 0;
+  QOS_POLICY_INGRESS = 1;
+  QOS_POLICY_EGRESS = 2;
+}
+
+message DSCPMapping {
+  uint32 dscp_value = 1;
+  uint32 traffic_class = 2;
+}
+
+message RoCEQoS {
+  bool enabled = 1;
+  uint32 traffic_class = 2;              // TC for RoCEv2 traffic
+  bool pfc_enabled = 3;                  // Priority Flow Control
+  bool ecn_enabled = 4;                  // Explicit Congestion Notification
+  string congestion_control = 5;         // "dcqcn", "timely", "pcc" (NVIDIA)
+}
+
+// ===========================================================================
+// Telemetry Intent
+// ===========================================================================
+
+message TelemetryIntent {
+  IntentMetadata metadata = 1;
+  TelemetrySpec spec = 2;
+  IntentStatus status = 3;
+}
+
+message TelemetrySpec {
+  string target_vpc = 1;
+
+  // Flow export
+  repeated FlowExportConfig flow_exports = 2;
+  
+  // Port mirroring
+  repeated MirrorConfig mirrors = 3;
+  
+  // gNMI streaming telemetry
+  repeated GNMISubscription gnmi_subscriptions = 4;
+  
+  // PTP time synchronization
+  PTPConfig ptp = 5;
+}
+
+message FlowExportConfig {
+  string name = 1;
+  string collector_address = 2;
+  uint32 collector_port = 3;             // default 4739
+  string protocol = 4;                   // "ipfix", "netflow-v9", "sflow"
+  uint32 sampling_rate = 5;             // 1-in-N
+  uint32 template_refresh_sec = 6;
+}
+
+message MirrorConfig {
+  string name = 1;
+  string source_interface = 2;
+  string direction = 3;                  // "ingress", "egress", "both"
+  string destination = 4;               // interface name or GRE tunnel target
+  string filter_acl = 5;               // optional: ACL to filter mirrored traffic
+}
+
+message GNMISubscription {
+  string path = 1;                      // gNMI path e.g. "/interfaces/interface/state/counters"
+  string mode = 2;                      // "sample", "on-change", "target-defined"
+  uint64 sample_interval_ms = 3;
+}
+
+message PTPConfig {
+  bool enabled = 1;
+  string profile = 2;                   // "default", "g8275.1", "g8275.2"
+  string domain = 3;
+  string transport = 4;                 // "ipv4", "ipv6", "802.3"
+  bool hardware_timestamp = 5;          // use DPU HW timestamping
+}
+
+// ===========================================================================
+// Shared metadata and status types
+// ===========================================================================
+
+message IntentMetadata {
+  string name = 1;                        // unique intent name
+  string namespace = 2;                   // Kubernetes namespace
+  string uid = 3;                         // UUID
+  uint64 generation = 4;                  // spec version
+  map<string, string> labels = 5;
+  map<string, string> annotations = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+message IntentStatus {
+  dpu.common.OperationalState state = 1;
+  repeated dpu.common.StatusCondition conditions = 2;
+  
+  // Per-node compilation status
+  repeated NodeCompilationStatus node_statuses = 3;
+  
+  // Aggregate resource usage across all target DPUs
+  ResourceUsageSummary resource_summary = 4;
+  
+  google.protobuf.Timestamp last_reconciled = 5;
+}
+
+message NodeCompilationStatus {
+  string node_name = 1;
+  dpu.common.DPUVendor vendor = 2;
+  dpu.common.OperationalState state = 3;
+  string ir_graph_id = 4;                // reference to compiled IR graph
+  string message = 5;
+  uint32 nodes_applied = 6;
+  uint32 nodes_total = 7;
+  uint32 nodes_fallback = 8;             // nodes in software fallback
+}
+
+message ResourceUsageSummary {
+  uint32 total_flow_entries = 1;
+  uint32 total_ct_entries = 2;
+  uint32 total_vnis = 3;
+  uint32 total_vrfs = 4;
+  uint32 total_vfs = 5;
+  uint32 total_acl_rules = 6;
+  uint32 total_crypto_sas = 7;
+  // Per-DPU breakdown
+  map<string, ResourceUsagePerDPU> per_dpu = 10;
+}
+
+message ResourceUsagePerDPU {
+  string node_name = 1;
+  double flow_entries_pct = 2;           // percentage of budget used
+  double ct_entries_pct = 3;
+  double vni_pct = 4;
+  double memory_pct = 5;
+}
