@@ -1,0 +1,99 @@
+// Copyright 2026 SmartNIC Orchestration Platform
+// Common types shared across IR, Intent, and Capability schemas.
+
+syntax = "proto3";
+package dpu.common;
+option go_package = "github.com/smartnic-orchestrator/dpu-intent-compiler/proto/common";
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Network primitives
+// ---------------------------------------------------------------------------
+
+message IPPrefix {
+  string cidr = 1;            // e.g. "10.100.1.0/24"
+  IPVersion version = 2;
+}
+
+enum IPVersion {
+  IP_VERSION_UNSPECIFIED = 0;
+  IPV4 = 1;
+  IPV6 = 2;
+  DUAL_STACK = 3;
+}
+
+message MACAddress {
+  string address = 1;         // e.g. "aa:bb:cc:dd:ee:ff"
+}
+
+message PortRange {
+  uint32 start = 1;
+  uint32 end = 2;             // 0 means single port (start only)
+}
+
+// ---------------------------------------------------------------------------
+// Vendor identification
+// ---------------------------------------------------------------------------
+
+enum DPUVendor {
+  DPU_VENDOR_UNSPECIFIED = 0;
+  NVIDIA_BLUEFIELD = 1;
+  AMD_PENSANDO = 2;
+  INTEL_IPU = 3;
+  BROADCOM_STINGRAY = 4;
+}
+
+enum DPUGeneration {
+  DPU_GEN_UNSPECIFIED = 0;
+  // NVIDIA
+  BLUEFIELD_2 = 1;
+  BLUEFIELD_3 = 2;
+  BLUEFIELD_4 = 3;
+  // AMD Pensando
+  PENSANDO_ELBA = 10;
+  PENSANDO_GIGLIO = 11;
+  PENSANDO_SALINA = 12;
+  // Intel
+  INTEL_E2100 = 20;
+  INTEL_E2200 = 21;
+  // Broadcom
+  STINGRAY_PS1100R = 30;
+}
+
+// ---------------------------------------------------------------------------
+// Operational state
+// ---------------------------------------------------------------------------
+
+enum OperationalState {
+  STATE_UNSPECIFIED = 0;
+  PENDING = 1;
+  COMPILING = 2;
+  APPLYING = 3;
+  APPLIED = 4;
+  RECONCILING = 5;
+  DRIFTED = 6;
+  FAILED = 7;
+  ROLLBACK = 8;
+}
+
+message StatusCondition {
+  string type = 1;                          // e.g. "Ready", "ResourceExhausted"
+  bool status = 2;
+  string reason = 3;
+  string message = 4;
+  google.protobuf.Timestamp last_transition = 5;
+}
+
+// ---------------------------------------------------------------------------
+// Labels and selectors
+// ---------------------------------------------------------------------------
+
+message Labels {
+  map<string, string> labels = 1;
+}
+
+message NodeSelector {
+  repeated string node_names = 1;           // explicit node list
+  map<string, string> label_selector = 2;   // label-based selection
+}

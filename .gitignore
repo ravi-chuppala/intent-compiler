@@ -1,0 +1,11 @@
+# Binaries
+dpu-intent-compiler/bin/
+*.exe
+*.out
+
+# IDE / editor
+.cluade/
+.idea/
+.vscode/
+*.swp
+*.swo

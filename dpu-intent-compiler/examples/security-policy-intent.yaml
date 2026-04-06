@@ -1,0 +1,51 @@
+apiVersion: dpu.orchestrator.io/v1alpha1
+kind: SecurityPolicyIntent
+metadata:
+  name: tenant-alpha-fw
+  namespace: production
+  labels:
+    tenant: alpha
+spec:
+  targetVPC: "tenant-alpha-vpc"
+  rules:
+    - name: allow-ssh
+      priority: 100
+      direction: ingress
+      match:
+        protocol: tcp
+        srcCidr: "10.0.0.0/8"
+        dstPort: 22
+      action: allow
+      stateful: true
+    - name: allow-https
+      priority: 200
+      direction: ingress
+      match:
+        protocol: tcp
+        dstPort: 443
+      action: allow
+      stateful: true
+    - name: allow-icmp
+      priority: 300
+      direction: ingress
+      match:
+        protocol: icmp
+      action: allow
+      stateful: false
+    - name: deny-all-ingress
+      priority: 9999
+      direction: ingress
+      match:
+        protocol: any
+      action: deny
+      stateful: false
+  encryption:
+    ipsecEnabled: true
+    ipsecMode: transport
+    cipher: aes-gcm-256
+  conntrack:
+    enabled: true
+    timeoutEstablishedSec: 300
+    timeoutNewSec: 30
+    maxConnections: 500000
+  defaultAction: deny
