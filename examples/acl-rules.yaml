@@ -1,0 +1,27 @@
+kind: NetworkingIntent
+metadata:
+  name: tenant-acl-rules
+  labels:
+    tenant: tenant-b
+spec:
+  action: configure-acl
+  acls:
+    - priority: 100
+      direction: ingress
+      src_ip: 10.0.0.0/8
+      dst_ip: 192.168.1.0/24
+      protocol: tcp
+      dst_port: 443
+      action: allow
+    - priority: 200
+      direction: ingress
+      src_ip: 0.0.0.0/0
+      dst_ip: 192.168.1.0/24
+      protocol: tcp
+      dst_port: 22
+      action: deny
+    - priority: 1000
+      direction: ingress
+      src_ip: 0.0.0.0/0
+      dst_ip: 0.0.0.0/0
+      action: deny

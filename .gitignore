@@ -1,0 +1,12 @@
+# Binary
+/dpuctl
+
+# Generated
+*.pptx
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store

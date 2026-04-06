@@ -1,0 +1,25 @@
+kind: NetworkingIntent
+metadata:
+  name: offload-vswitch-host42
+  labels:
+    host: host-42
+    tier: compute
+spec:
+  host: host-42
+  action: offload-vswitch
+  features:
+    - ovs-datapath
+    - connection-tracking
+    - nat
+    - vxlan-tunnel
+  tunnels:
+    - type: vxlan
+      vni: 100
+      local_ip: 10.0.1.42
+      remote_ip: 10.0.1.43
+      dst_port: 4789
+  nat:
+    type: snat
+    external_ip: 203.0.113.42
+    internal_ip: 10.100.0.0/16
+    port_range: "1024-65535"

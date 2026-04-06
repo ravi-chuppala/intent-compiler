@@ -1,0 +1,12 @@
+kind: SecurityIntent
+metadata:
+  name: encrypt-tenant-a-east-west
+  labels:
+    tenant: tenant-a
+    environment: production
+spec:
+  tenant: tenant-a
+  action: encrypt
+  scope: east-west
+  method: ipsec
+  cipher: aes-gcm-256

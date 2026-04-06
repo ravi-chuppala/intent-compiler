@@ -1,0 +1,46 @@
+log_level: info
+
+phase:
+  current: 1
+  auto_promote: false
+
+devices:
+  - id: bf3-host42
+    vendor: nvidia
+    model: bluefield-3
+    host: host-42
+    address: 192.168.1.42:50051
+    speed: 400G
+
+  - id: ipu-host43
+    vendor: intel
+    model: ipu-e2100
+    host: host-43
+    address: 192.168.1.43:50051
+    speed: 200G
+
+  - id: dsc-host44
+    vendor: amd
+    model: pensando-dsc200
+    host: host-44
+    address: 192.168.1.44:50051
+    speed: 200G
+
+  - id: thor-host45
+    vendor: broadcom
+    model: thor-bcm57608
+    host: host-45
+    address: 192.168.1.45:50051
+    speed: 400G
+
+bridges:
+  nvidia:
+    sdk_path: /opt/mellanox/doca
+    bfb_image: /images/bf3-latest.bfb
+  intel:
+    ipdk_path: /opt/ipdk
+    p4_program: /p4/ovs_offload.p4
+  amd:
+    psm_endpoint: https://psm.internal:443
+  broadcom:
+    sonic_endpoint: https://sonic.internal:8080

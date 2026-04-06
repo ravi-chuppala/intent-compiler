@@ -1,0 +1,12 @@
+kind: TelemetryIntent
+metadata:
+  name: enable-sflow-monitoring
+  labels:
+    scope: all-hosts
+spec:
+  action: configure-sampling
+  sampling:
+    type: sflow
+    rate: 1000
+    collector_ip: 10.0.0.100
+    collector_port: 6343
